@@ -1,0 +1,589 @@
+import numpy as np
+import re
+
+def extent(multiplier, extent, X):
+    return multiplier * X ** extent
+
+
+def exp(multiplier, extent):
+    return multiplier * np.exp(extent)
+
+
+def logLn(multiplier, extent):
+    return multiplier * np.log(extent)
+
+
+def log10(multiplier, extent):
+    return multiplier * np.log10(extent)
+
+
+def log2(multiplier, extent):
+    return multiplier * np.log2(extent)
+
+
+class ExpressionParser:
+    def __init__(self):
+        self.var_index = {}
+        self.next_index = 0
+        self.penalty_power1 = 100
+        self.penalty_power2 = 10
+
+    def set_penalty_power(self,penalty_power):
+        self.penalty_power1 = penalty_power[0]
+        self.penalty_power2 = penalty_power[1]
+
+    def set_variables(self, variables=None):
+        if variables is None:
+            self.var_index = {'x': 0, 'y': 1, 'z': 2}
+            self.next_index = 3
+        elif isinstance(variables, list):
+            self.var_index = {var: idx for idx, var in enumerate(variables)}
+            self.next_index = len(variables)
+        elif isinstance(variables, dict):
+            self.var_index = variables
+            self.next_index = max(variables.values()) + 1 if variables else 0
+        else:
+            raise ValueError("variables должен быть списком или словарём")
+
+    def _get_var_index(self, var_name):
+        if var_name not in self.var_index:
+            self.var_index[var_name] = self.next_index
+            print(f"Добавлена новая переменная: {var_name} -> индекс {self.next_index}")
+            self.next_index += 1
+        return self.var_index[var_name]
+
+    def _simplify_expression(self, expr):
+        """Упрощает выражение, убирая лишние скобки вокруг чисел и переменных"""
+        expr = expr.strip()
+
+        # Убираем скобки вокруг простых чисел и переменных
+        if expr.startswith('(') and expr.endswith(')'):
+            inner = expr[1:-1]
+            # Если внутри только число или переменная, возвращаем без скобок
+            if re.match(r'^[\d\.]+$', inner) or re.match(r'^[a-zA-Z]+$', inner):
+                return inner
+            # Иначе рекурсивно упрощаем внутренность
+            return self._simplify_expression(inner)
+        return expr
+
+    def _parse_basic_expression(self, expr):
+        """Парсит базовые арифметические выражения вида x+1, x-1, x+y, x-y"""
+        # Упрощаем выражение
+        expr = self._simplify_expression(expr)
+
+        # Если после упрощения это простое число или переменная
+        if re.match(r'^[\d\.]+$', expr):
+            const_val = float(expr)
+            return lambda point: const_val
+
+        if re.match(r'^[a-zA-Z]+$', expr):
+            idx = self._get_var_index(expr)
+            return lambda point: point[idx]
+
+        # Ищем операторы + и - (не в начале строки)
+        parts = []
+        current = ''
+        i = 0
+        while i < len(expr):
+            char = expr[i]
+            if char in '+-' and i > 0:
+                if current:
+                    parts.append(current)
+                current = char
+            else:
+                current += char
+            i += 1
+        if current:
+            parts.append(current)
+
+        if len(parts) == 1:
+            # Простое выражение - парсим как терм
+            return self._parse_term(parts[0])
+
+        # Собираем функции для каждой части
+        funcs = []
+        for part in parts:
+            sign = 1
+            if part.startswith('-'):
+                sign = -1
+                part = part[1:]
+            elif part.startswith('+'):
+                part = part[1:]
+
+            if part:
+                # Упрощаем каждую часть
+                part = self._simplify_expression(part)
+                func = self._parse_term(part)
+                if sign == 1:
+                    funcs.append(func)
+                else:
+                    funcs.append(lambda point, f=func: -f(point))
+
+        def evaluate(point):
+            result = 0
+            for func in funcs:
+                result += func(point)
+            return result
+
+        return evaluate
+
+    def _parse_constraint(self, expression):
+        # Упрощаем выражение
+        expression = self._simplify_expression(expression)
+
+        # Обработка равенства "="
+        if '=' in expression and not ('>=' in expression or '<=' in expression):
+            parts = expression.split('=')
+            if len(parts) == 2:
+                left_expr = parts[0].strip()
+                right_expr = parts[1].strip()
+
+                # Преобразуем к виду left_expr - right_expr = 0
+                if right_expr == '0':
+                    inner_expr = left_expr
+                else:
+                    inner_expr = f"({left_expr}-({right_expr}))"
+
+                # Создаём функцию для |inner_expr|^p
+                inner_func = self.parse(inner_expr)
+
+                def equality_func(point):
+                    value = inner_func(point)
+                    return self.penalty_power1*(abs(value) ** self.penalty_power2)
+
+                return equality_func
+
+        # Обработка неравенства ">"
+        if '>' in expression and not '>=' in expression:
+            parts = expression.split('>')
+            if len(parts) == 2:
+                left_expr = parts[0].strip()
+                right_expr = parts[1].strip()
+
+                # Создаём функцию для вычисления left_expr - right_expr
+                # Разбираем выражение как разность
+                diff_expr = f"({left_expr})-({right_expr})"
+                diff_func = self.parse(diff_expr)
+
+                def greater_func(point):
+                    value = diff_func(point)
+                    return self.penalty_power1*(max(0, -value) ** self.penalty_power2)
+
+                return greater_func
+
+        # Обработка неравенства "<"
+        if '<' in expression and not '<=' in expression:
+            parts = expression.split('<')
+            if len(parts) == 2:
+                left_expr = parts[0].strip()
+                right_expr = parts[1].strip()
+
+                # Создаём функцию для вычисления left_expr - right_expr
+                diff_expr = f"({left_expr})-({right_expr})"
+                diff_func = self.parse(diff_expr)
+
+                def less_func(point):
+                    value = diff_func(point)
+                    return self.penalty_power1*(max(0, value) ** self.penalty_power2)
+
+                return less_func
+
+        return None
+
+    def _parse_product(self, expr):
+        expr = self._simplify_expression(expr)
+        parts = expr.split('*')
+        factors = []
+
+        for part in parts:
+            part = self._simplify_expression(part)
+            if re.match(r'^[a-zA-Z]+$', part):
+                idx = self._get_var_index(part)
+                factors.append(('var', idx))
+            elif re.match(r'^[\d\.]+$', part):
+                factors.append(('const', float(part)))
+            else:
+                return None
+
+        if not factors:
+            return None
+
+        def product_func(point):
+            result = 1.0
+            for f_type, f_value in factors:
+                if f_type == 'var':
+                    if f_value >= len(point):
+                        raise IndexError(f"Переменная с индексом {f_value} выходит за пределы массива")
+                    result *= point[f_value]
+                else:
+                    result *= f_value
+            return result
+
+        return product_func
+
+    def _parse_power(self, term):
+        term = self._simplify_expression(term)
+        match = re.match(r'([\d\.]*)\*?([a-zA-Z]+)\^([\d\.]+)', term)
+        if match:
+            multiplier = float(match.group(1)) if match.group(1) else 1.0
+            var = match.group(2)
+            extent_val = float(match.group(3))
+
+            idx = self._get_var_index(var)
+
+            def power_func(point):
+                if idx >= len(point):
+                    raise IndexError(f"Переменная '{var}' с индексом {idx} выходит за пределы массива")
+                return extent(multiplier, extent_val, point[idx])
+
+            return power_func
+        return None
+
+    def _parse_exp(self, term):
+        term = self._simplify_expression(term)
+        match = re.match(r'([\d\.]*)\*?e\^\(([^)]+)\)', term)
+        if match:
+            multiplier = float(match.group(1)) if match.group(1) else 1.0
+            inner_expr = match.group(2)
+            inner_func = self.parse(inner_expr)
+
+            def exp_func(point):
+                return exp(multiplier, inner_func(point))
+
+            return exp_func
+        return None
+
+    def _parse_ln(self, term):
+        term = self._simplify_expression(term)
+        match = re.match(r'([\d\.]*)\*?ln\(([^)]+)\)', term)
+        if match:
+            multiplier = float(match.group(1)) if match.group(1) else 1.0
+            inner_expr = match.group(2)
+            inner_func = self.parse(inner_expr)
+
+            def ln_func(point):
+                return logLn(multiplier, inner_func(point))
+
+            return ln_func
+        return None
+
+    def _parse_log10(self, term):
+        term = self._simplify_expression(term)
+        match = re.match(r'([\d\.]*)\*?log10\(([^)]+)\)', term)
+        if match:
+            multiplier = float(match.group(1)) if match.group(1) else 1.0
+            inner_expr = match.group(2)
+            inner_func = self.parse(inner_expr)
+
+            def log10_func(point):
+                return log10(multiplier, inner_func(point))
+
+            return log10_func
+        return None
+
+    def _parse_log2(self, term):
+        term = self._simplify_expression(term)
+        match = re.match(r'([\d\.]*)\*?log2\(([^)]+)\)', term)
+        if match:
+            multiplier = float(match.group(1)) if match.group(1) else 1.0
+            inner_expr = match.group(2)
+            inner_func = self.parse(inner_expr)
+
+            def log2_func(point):
+                return log2(multiplier, inner_func(point))
+
+            return log2_func
+        return None
+
+    def _parse_simple_multiply(self, term):
+        term = self._simplify_expression(term)
+        match = re.match(r'([\d\.]+)\*([a-zA-Z]+)', term)
+        if match:
+            multiplier = float(match.group(1))
+            var = match.group(2)
+
+            idx = self._get_var_index(var)
+
+            def multiply_func(point):
+                if idx >= len(point):
+                    raise IndexError(f"Переменная '{var}' с индексом {idx} выходит за пределы массива")
+                return multiplier * point[idx]
+
+            return multiply_func
+        return None
+
+    def _parse_term(self, term):
+        # Упрощаем терм
+        term = self._simplify_expression(term)
+
+        # Сначала проверяем, не является ли терм ограничением
+        constraint_func = self._parse_constraint(term)
+        if constraint_func:
+            return constraint_func
+
+        # Простое число
+        if re.match(r'^[\d\.]+$', term):
+            const_val = float(term)
+            return lambda point: const_val
+
+        # Простая переменная
+        if re.match(r'^[a-zA-Z]+$', term):
+            idx = self._get_var_index(term)
+            return lambda point: point[idx]
+
+        # Проверяем, не является ли терм базовым арифметическим выражением
+        if any(op in term for op in ['+', '-']):
+            result = self._parse_basic_expression(term)
+            if result:
+                return result
+
+        if 'e^(' in term:
+            result = self._parse_exp(term)
+            if result:
+                return result
+
+        if 'ln(' in term:
+            result = self._parse_ln(term)
+            if result:
+                return result
+
+        if 'log10(' in term:
+            result = self._parse_log10(term)
+            if result:
+                return result
+
+        if 'log2(' in term:
+            result = self._parse_log2(term)
+            if result:
+                return result
+
+        if '^' in term and not ('e^' in term):
+            result = self._parse_power(term)
+            if result:
+                return result
+
+        if '*' in term:
+            result = self._parse_product(term)
+            if result:
+                return result
+
+        result = self._parse_simple_multiply(term)
+        if result:
+            return result
+
+        raise ValueError(f"Не удалось распарсить терм: {term}")
+
+    def parse(self, expression):
+        expression = expression.replace(' ', '')
+
+        # Если выражение начинается с ограничения, парсим его напрямую
+        if any(op in expression for op in ['=', '>', '<']):
+            constraint_func = self._parse_constraint(expression)
+            if constraint_func:
+                return constraint_func
+
+        # Иначе разбиваем на термы
+        terms = []
+        current_term = ''
+        i = 0
+        paren_depth = 0
+
+        while i < len(expression):
+            char = expression[i]
+
+            if char == '(':
+                paren_depth += 1
+            elif char == ')':
+                paren_depth -= 1
+
+            if char in '+-' and paren_depth == 0 and i > 0:
+                if current_term:
+                    terms.append(current_term)
+                current_term = char
+            else:
+                current_term += char
+            i += 1
+
+        if current_term:
+            terms.append(current_term)
+
+        term_functions = []
+
+        for term in terms:
+            if term in ('+', '-'):
+                continue
+
+            sign = 1
+            if term.startswith('-'):
+                sign = -1
+                term = term[1:]
+            elif term.startswith('+'):
+                term = term[1:]
+
+            if not term:
+                continue
+
+            try:
+                term_func = self._parse_term(term)
+                if sign == 1:
+                    term_functions.append(term_func)
+                else:
+                    def make_negative(func):
+                        return lambda point: -func(point)
+
+                    term_functions.append(make_negative(term_func))
+            except ValueError as e:
+                print(f"Предупреждение: {e}")
+                continue
+
+        def evaluate(point):
+            result = 0
+            for func in term_functions:
+                result += func(point)
+            return result
+
+        return evaluate
+
+def parse_expression(expression_str, variables=None, penalty_power=[100,10]):
+    """
+    Преобразует строку выражения в функцию
+
+    Args:
+        expression_str: строка с выражением (например, "x^2+y^2" или "x>1")
+        variables: список имён переменных (например, ['x', 'y'])
+        penalty_power: степень штрафа для ограничений (по умолчанию 2)
+
+    Returns:
+        функция, принимающая массив координат и возвращающая значение
+    """
+    parser = ExpressionParser()
+    if variables is not None:
+        parser.set_variables(variables)
+    parser.set_penalty_power(penalty_power)
+    return parser.parse(expression_str)
+
+def function(functions,X):
+    answer = 0
+    for func in functions:
+        answer += func(X)
+    return answer
+
+def Sigma(Funktions, X):
+    answer = 0
+    for i in range(len(X) - 1):
+        answer += (function(Funktions,X[i]) - function(Funktions,X[len(X) - 1]))**2
+    return (answer**0.5) / (len(X) - 1)
+
+
+def Nelder(Funktions, X0, eps):
+    n = len(X0)
+    X = [None] * (n + 1)
+
+    X[0] = [X0[0], X0[1]]
+
+    for k in range(1, n + 1):
+        X[k] = [0.0, 0.0]
+
+    a = 0.1
+    for k in range(1, n + 1):
+        for j in range(n):
+            if k != j:
+                X[k][j] = X[0][j] + a * (((n + 1)**0.5) - 1) / ((2**0.5) * n)
+            else:
+                X[k][j] = X[0][j] + a * (((n + 1)**0.5) + n - 1) / ((2**0.5) * n)
+
+    l = 0
+    XT = [0.0] * n
+    while l <= n:
+        for k in range(1, n + 1):
+            if function(Funktions,X[k - 1]) < function(Funktions,X[k]):
+                XT = X[k - 1]
+                X[k - 1] = X[k]
+                X[k] = XT
+        l += 1
+
+    i = 1
+
+    XT2 = [None] * (n + 1)
+    for idx in range(n + 1):
+        XT2[idx] = X[len(X) - n - 1 + idx]
+
+    Alpfa = 0.5
+    Betha = 0.9
+    Gamma = 2
+    XC = [0.0] * n
+
+    while Sigma(Funktions,XT2) > eps:
+        for k in range(n):
+            XC[k] = 0
+            for j in range(n):
+                XC[k] += X[len(X) - 1 - j][k]
+            XC[k] /= n
+
+        Z1 = [0.0] * n
+        Z2 = [0.0] * n
+        Z3 = [0.0] * n
+        Z4 = [0.0] * n
+
+        for k in range(n):
+            Z1[k] = XC[k] - Alpfa * (XC[k] - X[len(X) - 3][k])
+            Z2[k] = XC[k] + Alpfa * (XC[k] - X[len(X) - 3][k])
+            Z3[k] = XC[k] + Betha * (XC[k] - X[len(X) - 3][k])
+            Z4[k] = XC[k] + Gamma * (XC[k] - X[len(X) - 3][k])
+
+        l = 0
+        while l < 4:
+            if function(Funktions,Z1) > function(Funktions,Z2):
+                XT = Z2
+                Z2 = Z1
+                Z1 = XT
+
+            if function(Funktions,Z2) > function(Funktions,Z3):
+                XT = Z3
+                Z3 = Z2
+                Z2 = XT
+
+            if function(Funktions,Z3) > function(Funktions,Z4):
+                XT = Z4
+                Z4 = Z3
+                Z3 = XT
+
+            l += 1
+
+        if function(Funktions,Z1) > function(Funktions,X[len(X) - 3]):
+            XT = [0.0] * n
+            for k in range(n):
+                XT[k] = (X[len(X) - 2][k] + X[len(X) - 1][k]) / 2
+            X.append(XT)
+        else:
+            X.append(Z1)
+
+        l = 0
+        while l <= n:
+            for k in range(1, n + 1):
+                if function(Funktions,X[len(X) - 1 - (k - 1)]) > function(Funktions,X[len(X) - 1 - k]):
+                    XT = X[len(X) - 1 - (k - 1)]
+                    X[len(X) - 1 - (k - 1)] = X[len(X) - 1 - k]
+                    X[len(X) - 1 - k] = XT
+            l += 1
+
+        for idx in range(n + 1):
+            XT2[idx] = X[len(X) - n - 1 + idx]
+
+        i += 1
+
+    print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+    print(f"Число итераций метода Нелдера-Мида = {i}")
+    answer = "["
+    for j in range(len(X[len(X) - 1])):
+        answer += str(X[len(X) - 1][j]) + ", "
+    answer = answer[:-2]
+    answer += "]"
+    print(f"Точка минимума = {answer}")
+    print(f"Значение функции в точке минимума = {function(Funktions,X[len(X) - 1])}")
+    print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+
+    return"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n" + f"Число итераций метода Нелдера-Мида = {i}\n"+f"Точка минимума = {answer}\n"+f"Значение функции в точке минимума = {function(Funktions,X[len(X) - 1])}\n"+"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n"
+
+if __name__ == '__main__':
+    Nelder([parse_expression("x^2+2*y^2+e^(x^2)+y^2-x+2*y"),parse_expression("0*x+0*y+2=0")],[2.0, 2.0], 1e-6)
