@@ -25,8 +25,8 @@ class ExpressionParser:
     def __init__(self):
         self.var_index = {}
         self.next_index = 0
-        self.penalty_power1 = 100
-        self.penalty_power2 = 10
+        self.penalty_power1 = 10000  # Увеличенный штрафной коэффициент
+        self.penalty_power2 = 2      # Степень 2 (квадратичный штраф)
 
     def set_penalty_power(self,penalty_power):
         self.penalty_power1 = penalty_power[0]
@@ -142,7 +142,7 @@ class ExpressionParser:
                 if right_expr == '0':
                     inner_expr = left_expr
                 else:
-                    inner_expr = f"({left_expr}-({right_expr}))"
+                    inner_expr = f"({left_expr})-({right_expr})"
 
                 # Создаём функцию для |inner_expr|^p
                 inner_func = self.parse(inner_expr)
@@ -444,14 +444,14 @@ class ExpressionParser:
 
         return evaluate
 
-def parse_expression(expression_str, variables=None, penalty_power=[100,10]):
+def parse_expression(expression_str, variables=None, penalty_power=[10000,2]):
     """
     Преобразует строку выражения в функцию
 
     Args:
         expression_str: строка с выражением (например, "x^2+y^2" или "x>1")
         variables: список имён переменных (например, ['x', 'y'])
-        penalty_power: степень штрафа для ограничений (по умолчанию 2)
+        penalty_power: список [коэффициент_штрафа, степень_штрафа] (по умолчанию [10000,2])
 
     Returns:
         функция, принимающая массив координат и возвращающая значение
@@ -586,4 +586,4 @@ def Nelder(Funktions, X0, eps):
     return"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n" + f"Число итераций метода Нелдера-Мида = {i}\n"+f"Точка минимума = {answer}\n"+f"Значение функции в точке минимума = {function(Funktions,X[len(X) - 1])}\n"+"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n"
 
 if __name__ == '__main__':
-    Nelder([parse_expression("x^2+2*y^2+e^(x^2)+y^2-x+2*y"),parse_expression("0*x+0*y+2=0")],[2.0, 2.0], 1e-6)
+    Nelder([parse_expression("x^2+y^2"), parse_expression("x=2")], [2.0, 2.0], 1e-6)
